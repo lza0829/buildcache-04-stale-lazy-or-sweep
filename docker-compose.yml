@@ -1,0 +1,14 @@
+name: buildcache
+
+services:
+  api:
+    build: ./backend
+    ports: ["13400:13400"]
+    environment:
+      BUILDCACHE_DB: /data/buildcache.db
+    volumes:
+      - ./data:/data
+  web:
+    build: ./frontend
+    ports: ["8400:80"]
+    depends_on: [api]
