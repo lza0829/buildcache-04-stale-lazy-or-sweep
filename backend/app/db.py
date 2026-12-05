@@ -81,7 +81,8 @@ def init_schema(conn: sqlite3.Connection) -> None:
           max_entries INTEGER NOT NULL,
           ttl_min INTEGER NOT NULL,
           auto_invalidate TEXT NOT NULL DEFAULT '是',
-          freeze TEXT NOT NULL DEFAULT '否'
+          freeze TEXT NOT NULL DEFAULT '否',
+          expired_mode TEXT NOT NULL DEFAULT '懒判'
         );
         CREATE TABLE IF NOT EXISTS inflight (
           id INTEGER PRIMARY KEY,
@@ -108,3 +109,10 @@ def init_schema(conn: sqlite3.Connection) -> None:
         );
         """
     )
+
+
+def migrate(conn: sqlite3.Connection) -> None:
+    """增量迁移：为老库补上后续版本新增的列与默认值。"""
+    cols = {r["name"] for r in conn.execute("PRAGMA table_info(policy)").fetchall()}
+    if "expired_mode" not in cols:
+        conn.execute("ALTER TABLE policy ADD COLUMN expired_mode TEXT NOT NULL DEFAULT '懒判'")

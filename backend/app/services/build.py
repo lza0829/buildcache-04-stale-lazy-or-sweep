@@ -1,5 +1,6 @@
 from __future__ import annotations
 from app.db import db
+from app.services import expiry
 from app.services.common import now, row, rows
 
 
@@ -66,14 +67,30 @@ def list_jobs(project_id: int) -> list[dict]:
         )
 
 
-def list_cache(project_id: int) -> list[dict]:
+def list_cache(project_id: int) -> dict:
+    """缓存格旁读。
+
+    先扫档：在这一拍（且仅这一拍的旁读边界）扫出超龄有效格，命中判之前
+    有效集合里就已经没有超龄格。
+    懒判档：旁读只看不改，超龄格继续以“有效”示形，等命中判收口。
+    """
     with db() as conn:
-        return rows(
+        pol = row(conn.execute("SELECT * FROM policy WHERE id=1").fetchone())
+        if pol.get("expired_mode") == expiry.MODE_EAGER:
+            expiry.sweep_project(conn, project_id, int(pol["ttl_min"]))
+        entries = rows(
             conn.execute(
                 "SELECT * FROM cache_entries WHERE project_id=? ORDER BY id",
                 (project_id,),
             ).fetchall()
         )
+        valid_members = [e["key_digest"] for e in entries if e["state"] == "有效"]
+        return {
+            "列表": entries,
+            "TTL分钟": pol["ttl_min"],
+            "超龄露面": pol.get("expired_mode", expiry.MODE_LAZY),
+            "有效集合": valid_members,
+        }
 
 
 def list_artifacts(project_id: int) -> list[dict]:
@@ -92,8 +109,10 @@ def get_policy() -> dict:
 
 
 def set_policy(**kwargs) -> dict:
-    allowed = {"max_entries", "ttl_min", "auto_invalidate", "freeze"}
+    allowed = {"max_entries", "ttl_min", "auto_invalidate", "freeze", "expired_mode"}
     fields = {k: v for k, v in kwargs.items() if k in allowed and v is not None}
+    if "expired_mode" in fields and fields["expired_mode"] not in expiry.MODES:
+        fields["expired_mode"] = expiry.MODE_LAZY
     if not fields:
         return get_policy()
     sets = ", ".join(f"{k}=?" for k in fields)
@@ -111,13 +130,24 @@ def decide_hit(project_id: int, key_digest: str, force_miss: bool = False) -> di
         pol = row(conn.execute("SELECT * FROM policy WHERE id=1").fetchone())
         if pol.get("freeze") == "是":
             return {"结果": "冻结拒裁", "命中": "否", "说明": "策钉冻结中"}
+        ttl_min = int(pol["ttl_min"])
+        mode = pol.get("expired_mode", expiry.MODE_LAZY)
+        # 先扫档：命中判前再保险扫一次（旁读若已扫过，这里幂等为空操作）
+        if mode == expiry.MODE_EAGER:
+            expiry.sweep_project(conn, project_id, ttl_min)
         ent = row(
             conn.execute(
                 "SELECT * FROM cache_entries WHERE project_id=? AND key_digest=? AND state='有效'",
                 (project_id, key_digest),
             ).fetchone()
         )
-        hit = bool(ent) and not force_miss
+        # 懒判档：超龄格一直有效示形到本拍才收口；先扫档此处必然已扫空
+        lazy_expired = (
+            mode == expiry.MODE_LAZY
+            and bool(ent)
+            and expiry.is_expired(ent["at"], ttl_min)
+        )
+        hit = bool(ent) and not lazy_expired and not force_miss
         cur = conn.execute(
             "INSERT INTO jobs(project_id, change_id, kind, state, cache_hit, at) VALUES (?,?,?,?,?,?)",
             (project_id, None, "命中判", "完成", "是" if hit else "否", now()),
@@ -129,6 +159,25 @@ def decide_hit(project_id: int, key_digest: str, force_miss: bool = False) -> di
             )
             detail = f"命中 {key_digest}"
         else:
+            if lazy_expired:
+                conn.execute(
+                    "UPDATE cache_entries SET state=? WHERE id=? AND state='有效'",
+                    (expiry.STATE_EXPIRED, ent["id"]),
+                )
+                conn.execute(
+                    "INSERT INTO events(project_id, kind, detail, at) VALUES (?,?,?,?)",
+                    (
+                        project_id,
+                        "超龄",
+                        f"裁决收口 {key_digest}(id={ent['id']}) ttl={ttl_min}分钟",
+                        now(),
+                    ),
+                )
+                miss_reason = "超龄未命中"
+            elif force_miss:
+                miss_reason = "强制未命中"
+            else:
+                miss_reason = "无有效格"
             fp = f"fp-{key_digest[-4:]}-{jid}"
             size = 100 + (jid % 50)
             depth = conn.execute(
@@ -152,7 +201,7 @@ def decide_hit(project_id: int, key_digest: str, force_miss: bool = False) -> di
                 "INSERT INTO artifacts(project_id, job_id, name, fingerprint, size_kb, at) VALUES (?,?,?,?,?,?)",
                 (project_id, jid, f"out-{jid}.o", fp, size, now()),
             )
-            detail = f"未命中落缓存 {key_digest}"
+            detail = f"未命中落缓存 {key_digest}（{miss_reason}）"
         conn.execute(
             "INSERT INTO events(project_id, kind, detail, at) VALUES (?,?,?,?)",
             (project_id, "命中判", detail, now()),
@@ -162,6 +211,8 @@ def decide_hit(project_id: int, key_digest: str, force_miss: bool = False) -> di
             "命中": "是" if hit else "否",
             "任务ID": jid,
             "说明": detail,
+            "TTL分钟": pol["ttl_min"],
+            "超龄露面": mode,
         }
 
 
@@ -252,7 +303,14 @@ def get_verify(project_id: int) -> dict:
         ).fetchone()["c"]
         pol = row(conn.execute("SELECT * FROM policy WHERE id=1").fetchone())
         measured = f"有效{depth}条/上限{pol['max_entries']}"
-        return {"投影": proj, "实测": measured, "深度": depth, "上限": pol["max_entries"]}
+        return {
+            "投影": proj,
+            "实测": measured,
+            "深度": depth,
+            "上限": pol["max_entries"],
+            "TTL分钟": pol["ttl_min"],
+            "超龄露面": pol.get("expired_mode", expiry.MODE_LAZY),
+        }
 
 
 def set_verify(project_id: int, projection: str) -> dict:

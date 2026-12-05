@@ -29,6 +29,7 @@ class PolicyIn(BaseModel):
     TTL分钟: int | None = None
     自动作废: str | None = None
     冻结: str | None = None
+    超龄露面: str | None = None
 
 
 class HalfStartIn(BaseModel):
@@ -83,7 +84,7 @@ def jobs(工程ID: int = 1):
 
 @router.get("/缓存格")
 def cache(工程ID: int = 1):
-    return {"列表": S.list_cache(工程ID)}
+    return S.list_cache(工程ID)
 
 
 @router.get("/产物纹")
@@ -103,6 +104,7 @@ def policy_set(body: PolicyIn):
         ttl_min=body.TTL分钟,
         auto_invalidate=body.自动作废,
         freeze=body.冻结,
+        expired_mode=body.超龄露面,
     )  # keys map inside service
 
 

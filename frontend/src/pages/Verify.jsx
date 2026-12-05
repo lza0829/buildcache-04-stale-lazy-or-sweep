@@ -25,6 +25,8 @@ export default function Verify() {
         <div className="kpi">
           <div className="cell"><div className="n">{v.深度}</div><div className="l">实测深度</div></div>
           <div className="cell"><div className="n">{v.上限}</div><div className="l">上限</div></div>
+          <div className="cell"><div className="n">{v.TTL分钟}</div><div className="l">TTL分钟</div></div>
+          <div className="cell"><div className="n" style={{fontSize:16}}>{v.超龄露面}</div><div className="l">超龄露面</div></div>
           <div className="cell"><div className="n" style={{fontSize:16}}>{v.实测}</div><div className="l">实测摘要</div></div>
           <div className="cell"><div className="n" style={{fontSize:16}}>{v.投影?.projection || "-"}</div><div className="l">投影</div></div>
         </div>
